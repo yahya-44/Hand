@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Ultra Hand AR Pro</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.157.0/build/three.min.js"></script>
+
+<style>
+    /* جعل الصفحة ملء الشاشة تماماً */
+    body, html {
+        margin: 0; padding: 0; width: 100%; height: 100%;
+        overflow: hidden; background-color: #000;
+        position: fixed; /* لمنع السحب العشوائي في الآيفون */
+    }
+
+    /* فيديو الكاميرا كخلفية */
+    #video {
+        position: absolute; width: 100%; height: 100%;
+        object-fit: cover; /* لملء الشاشة دون تشويه */
+        transform: scaleX(-1); /* وضع المرآة */
+        z-index: 1;
+    }
+
+    /* طبقة الرسم (المفاصل والمؤثرات) */
+    #overlay {
+        position: absolute; top: 0; left: 0;
+        width: 100%; height: 100%;
+        z-index: 2;
+        transform: scaleX(-1); /* يجب أن يطابق الفيديو */
+        pointer-events: none;
+    }
+
+    /* طبقة العناصر ثلاثية الأبعاد */
+    .three-canvas {
+        position: absolute; top: 0; left: 0;
+        z-index: 3; pointer-events: none;
+    }
+
+    /* لوحة التحكم السفلية */
+    .ui-panel {
+        position: fixed; bottom: 30px; left: 50%;
+        transform: translateX(-50%); z-index: 100;
+        display: flex; gap: 15px;
+    }
+
+    button {
+        background: rgba(0, 255, 255, 0.2);
+        color: white; border: 2px solid cyan;
+        padding: 12px 25px; border-radius: 30px;
+        backdrop-filter: blur(10px); font-weight: bold;
+        text-shadow: 0 0 5px cyan; cursor: pointer;
+    }
+</style>
+</head>
+<body>
+
+<video id="video" playsinline></video>
+<canvas id="overlay"></canvas>
+
+<div class="ui-panel">
+    <button onclick="location.reload()">إعادة تشغيل</button>
+    <button onclick="clearCanvas()">مسح الرسم</button>
+</div>
+
+<script>
+const video = document.getElementById('video');
+const overlay = document.getElementById('overlay');
+const ctx = overlay.getContext('2d');
+
+// ضبط الحجم ديناميكياً
+function resize() {
+    overlay.width = window.innerWidth;
+    overlay.height = window.innerHeight;
+    if(renderer) renderer.setSize(window.innerWidth, window.innerHeight);
+}
+window.addEventListener('resize', resize);
+
+// === إعداد Three.js للعناصر الطائرة ===
+const scene = new THREE.Scene();
+const camera3d = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+renderer.domElement.className = "three-canvas";
+document.body.appendChild(renderer.domElement);
+
+const sphereGeo = new THREE.SphereGeometry(0.4, 32, 32);
+const sphereMat = new THREE.MeshPhongMaterial({ color: 0x00ffff, emissive: 0x004444 });
+const magicSphere = new THREE.Mesh(sphereGeo, sphereMat);
+scene.add(magicSphere);
+
+const light = new THREE.PointLight(0xffffff, 2);
+light.position.set(0, 5, 5);
+scene.add(light);
+scene.add(new THREE.AmbientLight(0x404040));
+camera3d.position.z = 5;
+
+// === إعداد MediaPipe Hands ===
+const hands = new Hands({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+});
+
+hands.setOptions({
+    maxNumHands: 1,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.7,
+    minTrackingConfidence: 0.7
+});
+
+hands.onResults(onResults);
+
+// تشغيل الكاميرا
+const camera = new Camera(video, {
+    onFrame: async () => {
+        await hands.send({image: video});
+    },
+    width: 1280, height: 720
+});
+camera.start();
+
+function onResults(results) {
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    
+    if (results.multiHandLandmarks) {
+        for (const landmarks of results.multiHandLandmarks) {
+            // رسم مفاصل اليد بشكل مستقبلي
+            drawConnectors(ctx, landmarks, HAND_CONNECTIONS, {color: '#00FFCC', lineWidth: 4});
+            drawLandmarks(ctx, landmarks, {color: '#FF0055', lineWidth: 1, radius: 4});
+
+            // تحديث موقع الكرة 3D لتتبع طرف الإصبع (Index Finger)
+            const indexTip = landmarks[8];
+            magicSphere.position.x = (indexTip.x - 0.5) * 10;
+            magicSphere.position.y = -(indexTip.y - 0.5) * 10;
+            
+            // إضافة توهج عند طرف الإصبع
+            drawGlow(indexTip.x * overlay.width, indexTip.y * overlay.height);
+        }
+    }
+}
+
+function drawGlow(x, y) {
+    ctx.shadowBlur = 20;
+    ctx.shadowColor = "cyan";
+    ctx.beginPath();
+    ctx.arc(x, y, 10, 0, Math.PI * 2);
+    ctx.fillStyle = "white";
+    ctx.fill();
+}
+
+function clearCanvas() {
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+}
+
+function animate() {
+    requestAnimationFrame(animate);
+    magicSphere.rotation.x += 0.02;
+    magicSphere.rotation.y += 0.02;
+    renderer.render(scene, camera3d);
+}
+
+resize();
+animate();
+</script>
+</body>
+</html>
